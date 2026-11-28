@@ -220,3 +220,4 @@ In accordance with IS216 FAQ 20, each member lists below the areas where AI/LLM 
 | Gerena Lim | Search, filters and suitability scoring |
 | Jeffrey Wen | Reviews, ratings and crowd reporting |
 | Liew Tian Le | Weather, AI study assistant and OneMap(Map Routing) feature and API Integration|
+ 

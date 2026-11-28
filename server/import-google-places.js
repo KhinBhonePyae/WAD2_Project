@@ -2,7 +2,8 @@
  * The live app never calls Google - it reads what this script saved.
  *
  *   node import-google-places.js --dry-run      search only, writes data/google-places-preview.json
- *   node import-google-places.js                import new places, refresh Google data on old ones
+ *   node import-google-places.js                refresh Google data and expired photos on saved places
+ *   node import-google-places.js --add-new      also import places we do not have yet
  *   node import-google-places.js --force        also redo photos, facilities, tags, description
  *   node import-google-places.js --preview-links   show which existing places would be linked, save nothing
  *
@@ -61,6 +62,7 @@ function readArgs() {
     previewLinks: process.argv.includes('--preview-links'),
     coworking: !process.argv.includes('--no-coworking'),
     force: process.argv.includes('--force'),
+    addNew: process.argv.includes('--add-new'),
     radius: get('radius', 2000),
     minRating: get('min-rating', 3.8),
     minReviews: get('min-reviews', 20),
@@ -434,7 +436,7 @@ async function importGooglePlaces() {
     const existing = await Place.find({}, fields).lean();
     const last = await Place.findOne().sort({ id: -1 });
     let maxId = last ? last.id : 0;
-    let created = 0, refreshed = 0, linked = 0, photosRenewed = 0;
+    let created = 0, refreshed = 0, linked = 0, photosRenewed = 0, skippedNew = 0;
     const seen = new Set(); // our ids updated in this run
 
     // 1. Search results: new places, refreshes, and links to places we already had
@@ -453,6 +455,7 @@ async function importGooglePlaces() {
         continue;
       }
       if (opts.previewLinks) continue;
+      if (!mine && !opts.addNew) { skippedNew++; continue; }
 
       const update = googleFields(gp);
       if (!mine || opts.force) Object.assign(update, initialFields(gp));
@@ -497,7 +500,13 @@ async function importGooglePlaces() {
     for (const place of existing.filter(p => p.googlePlaceId && !seen.has(p.id))) {
       try {
         const gp = await placeDetails(place.googlePlaceId);
-        await Place.updateOne({ id: place.id }, { $set: place.googleLinked ? linkFields(gp) : googleFields(gp) });
+        const update = place.googleLinked ? linkFields(gp) : googleFields(gp);
+        // Linked places keep their own photos; Google-sourced ones get fresh links once the old ones expire
+        if (!place.googleLinked && (!place.photos?.length || await photosBroken(place.photos))) {
+          Object.assign(update, await photosOf(gp, opts.photos));
+          photosRenewed++;
+        }
+        await Place.updateOne({ id: place.id }, { $set: update });
         detailed++;
       } catch (error) {
         console.warn(`  could not refresh ${place.name}: ${error.response?.status || error.message}`);
@@ -505,7 +514,8 @@ async function importGooglePlaces() {
     }
 
     console.log(`Done: ${created} new, ${refreshed} refreshed (${photosRenewed} with new photos), ` +
-      `${linked} existing places linked to Google, ${detailed} refreshed individually.`);
+      `${linked} existing places linked to Google, ${detailed} refreshed individually.` +
+      (skippedNew ? ` ${skippedNew} new places found but not added (use --add-new).` : ''));
   } catch (error) {
     const status = error.response?.status;
     console.error('Import failed:', status, error.response?.data?.error?.message || error.message);
